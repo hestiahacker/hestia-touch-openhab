@@ -42,4 +42,18 @@ else
   log "/usr/local/sbin/wait-for-kiosk-mqtt is missing; skipping MQTT check"
 fi
 
+# Publish fresh network values so OneUI doesn't show stale retained MQTT.
+pub() { timeout 5 mosquitto_pub -h 127.0.0.1 -t "$1" -m "$2" -r >/dev/null 2>&1 || true; }
+wlanip=$("$HOME/scripts/getwlan0ip.sh" 2>/dev/null || true)
+ssid=$("$HOME/scripts/getssid.sh" 2>/dev/null || true)
+wanip=$(timeout 12 "$HOME/scripts/getpublicip.sh" 2>/dev/null || true)
+wlaninfo=$("$HOME/scripts/getwifiinfo.sh" 2>/dev/null || true)
+wlanmac=$("$HOME/scripts/getwlan0mac.sh" 2>/dev/null || true)
+[ -n "$wlanip" ]   && pub hestia/local/wlanip "$wlanip"
+[ -n "$ssid" ]     && pub hestia/local/ssid "$ssid"
+[ -n "$wanip" ]    && pub hestia/local/wanip "$wanip"
+[ -n "$wlaninfo" ] && pub hestia/local/wlaninfo "$wlaninfo"
+[ -n "$wlanmac" ]  && pub hestia/local/wlanmac "$wlanmac"
+log "published fresh network MQTT values"
+
 log "loader complete; switching to OneUI"
