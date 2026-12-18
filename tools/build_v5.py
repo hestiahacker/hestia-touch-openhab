@@ -336,6 +336,21 @@ def build_items() -> None:
     for name in sorted(source):
         items[name] = {"class": ITEM_CLASS, "value": source[name]["value"]}
 
+    # User-configurable temperature offset (degrees in the active TempUnit).
+    # Applied when processing BME280 readings so the displayed temperature can be
+    # calibrated without editing scripts.
+    if "TempOffset" not in items:
+        items["TempOffset"] = {
+            "class": ITEM_CLASS,
+            "value": {
+                "groupNames": ["RestoreOnStartup"],
+                "itemType": "Number",
+                "tags": [],
+                "label": "Temperature Offset [%.1f °]",
+                "category": "temperature",
+            },
+        }
+
     # The v2 GPIO switch items are moved into JSONDB so the links below are
     # restored atomically with the items.  Pin numbers stay in Raspberry Pi
     # BCM numbering; hestia-setgpio.sh translates them for the actual board.
@@ -537,6 +552,74 @@ def build_links() -> None:
 
 
 def fix_rule_script(script: str, rule_name: str) -> str:
+    # Apply a user-configurable temperature offset (TempOffset, in the active
+    # TempUnit) to BME280 readings before they update the proxy/setpoints.
+    # The offset is persisted (RestoreOnStartup) and defaults to 0.
+    if rule_name == "Process Sensor Changes":
+        needle = """// Update the proxy
+events.sendCommand(event.itemName+"Proxy", newState);
+
+// Verifying the newState can be parsed is already checked in the but only if...
+var newReading = parseFloat(newState.toString());"""
+        repl = """// Verifying the newState can be parsed is already checked in the but only if...
+var newReading = parseFloat(newState.toString());
+
+// Apply user-configurable offset (degrees in the active TempUnit). Default 0.
+var tempOffset = 0;
+if(event.itemName == "MyTemp") {
+  try {
+    var off = items["TempOffset"];
+    if(off != NULL && off != UNDEF) tempOffset = parseFloat(off.toString());
+    if(isNaN(tempOffset)) tempOffset = 0;
+  } catch (e) { tempOffset = 0; }
+  newReading = newReading + tempOffset;
+}
+
+// Update the proxy
+if(event.itemName == "MyTemp") {
+  events.sendCommand(event.itemName+"Proxy", newReading.toString());
+} else {
+  events.sendCommand(event.itemName+"Proxy", newState);
+}"""
+        if needle in script:
+            script = script.replace(needle, repl)
+        # Store the adjusted reading (not raw) so delta comparisons stay consistent.
+        script = script.replace(
+            """var delta = Math.abs(newReading - prev);
+if(delta > hyst) {
+  logDebug(logName, "Updating Previous"+device+"Reading with " + newState);
+  events.postUpdate("Previous"+device+"Reading", newState);
+}""",
+            """var delta = Math.abs(newReading - prev);
+if(delta > hyst) {
+  logDebug(logName, "Updating Previous"+device+"Reading with " + newReading);
+  events.postUpdate("Previous"+device+"Reading", newReading);
+}""",
+        )
+
+    # Convert TempOffset when switching units so the physical offset is preserved.
+    if rule_name == "TempUnit changed":
+        needle = """logInfo(logName, "Executing the X2X script");
+var cmd = (newState == "F"? "C2FCommand" : "F2CCommand");
+events.sendCommand(cmd, ON);"""
+        repl = """logInfo(logName, "Executing the X2X script");
+var cmd = (newState == "F"? "C2FCommand" : "F2CCommand");
+events.sendCommand(cmd, ON);
+
+// Convert temperature offset to the new unit.
+try {
+  var off = items["TempOffset"];
+  if(off != NULL && off != UNDEF) {
+    var offNum = parseFloat(off.toString());
+    if(!isNaN(offNum) && offNum != 0) {
+      var convertedOff = (newState == "F") ? (offNum * 9.0 / 5.0) : (offNum * 5.0 / 9.0);
+      events.sendCommand("TempOffset", convertedOff.toString());
+    }
+  }
+} catch (e) { logWarn(logName, "Could not convert TempOffset: " + e); }"""
+        if needle in script:
+            script = script.replace(needle, repl)
+
     # v5 GroupItem is not iterable and events.sendCommand needs the item name.
     if rule_name == "Main Switch turned off":
         script = script.replace(
@@ -721,6 +804,43 @@ def build_rules() -> None:
             },
         }
 
+
+    # Add a rule to re-apply TempOffset immediately when the user changes it.
+    offset_rule = {
+        "class": RULE_CLASS,
+        "value": {
+            "triggers": [
+                {
+                    "id": "1",
+                    "configuration": {"itemName": "TempOffset"},
+                    "type": "core.ItemStateChangeTrigger"
+                }
+            ],
+            "conditions": [],
+            "actions": [
+                {
+                    "inputs": {},
+                    "id": "2",
+                    "configuration": {
+                        "type": SCRIPT_TYPE,
+                        "script": 'var OPENHAB_CONF = Java.type(\'java.lang.System\').getenv(\'OPENHAB_CONF\');\nload(OPENHAB_CONF + \'/automation/lib/hestia/utils.js\');\n\nvar logName = "tempoffset";\ntry {\n  var raw = items["MyTemp"];\n  if(raw == NULL || raw == UNDEF) {\n    logWarn(logName, "MyTemp not available, cannot apply offset");\n  } else {\n    var rawNum = parseFloat(raw.toString());\n    if(isNaN(rawNum)) {\n      logWarn(logName, "MyTemp is not numeric: " + raw);\n    } else {\n      var off = 0;\n      try {\n        var o = items["TempOffset"];\n        if(o != NULL && o != UNDEF) off = parseFloat(o.toString());\n        if(isNaN(off)) off = 0;\n      } catch (e) { off = 0; }\n      var adjusted = rawNum + off;\n      logInfo(logName, "Applying TempOffset " + off + " to raw " + rawNum + " => " + adjusted);\n      events.sendCommand("MyTempProxy", adjusted.toString());\n      events.postUpdate("PreviousTempReading", adjusted);\n    }\n  }\n} catch (e) {\n  logError(logName, "Failed to apply TempOffset: " + e);\n}',
+                    },
+                    "type": "script.ScriptAction",
+                    "label": "apply temp offset"
+                }
+            ],
+            "configuration": {},
+            "configDescriptions": [],
+            "templateState": "no-template",
+            "uid": "hestia_apply_tempoffset",
+            "name": "TempOffset changed",
+            "tags": [],
+            "visibility": "VISIBLE",
+            "description": "Re-apply temperature offset when the user changes it."
+        }
+    }
+    rules["hestia_apply_tempoffset"] = offset_rule
+
     write_json(DB / "automation_rules.json", rules)
     write_json(DB / "automation_rules_disabled.json",
                load_json(V2DB / "automation_rules_disabled.json"))
@@ -745,6 +865,15 @@ def build_conf() -> None:
               CONF / "services" / "mapdb.cfg")
     copy_file(V2CONF / "sitemaps" / "default.sitemap",
               CONF / "sitemaps" / "default.sitemap")
+    sitemap = (CONF / "sitemaps" / "default.sitemap").read_text(encoding="utf-8")
+    if 'item=TempOffset' not in sitemap:
+        marker = '        Switch item=TempUnit label="Temperature Unit []" mappings=["F"="°F", "C"="°C"]'
+        if marker not in sitemap:
+            raise SystemExit("default.sitemap: TempUnit control not found for TempOffset insertion")
+        sitemap = sitemap.replace(marker, marker + """
+        Setpoint item=TempOffset label="Temp Offset [%.1f °]" minValue=-10 maxValue=10 step=0.1 icon="temperature" visibility=[TempUnit=="C"]
+        Setpoint item=TempOffset label="Temp Offset [%.1f °]" minValue=-18 maxValue=18 step=0.5 icon="temperature" visibility=[TempUnit=="F"]""", 1)
+        (CONF / "sitemaps" / "default.sitemap").write_text(sitemap, encoding="utf-8")
     copy_file(V2CONF / "transform" / "binary.map",
               CONF / "transform" / "binary.map")
 
