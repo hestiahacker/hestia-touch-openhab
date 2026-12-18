@@ -620,6 +620,20 @@ try {
         if needle in script:
             script = script.replace(needle, repl)
 
+        # Also update the unit-specific setpoint items explicitly.  The
+        # "Synchronize Temp Proxies" rule should mirror the proxy values, but
+        # making this explicit avoids a NULL UI when that sync does not fire.
+        needle2 = """events.sendCommand("MinTempSetpoint", DEFAULTS.get(newState+"_MIN_DEF"));
+events.sendCommand("MaxTempSetpoint", DEFAULTS.get(newState+"_MAX_DEF"));"""
+        repl2 = """var minDef = DEFAULTS.get(newState+"_MIN_DEF");
+var maxDef = DEFAULTS.get(newState+"_MAX_DEF");
+events.sendCommand("MinTempSetpoint", minDef);
+events.sendCommand("MaxTempSetpoint", maxDef);
+events.sendCommand("MinTempSetpoint"+newState, minDef);
+events.sendCommand("MaxTempSetpoint"+newState, maxDef);"""
+        if needle2 in script:
+            script = script.replace(needle2, repl2)
+
     # v5 GroupItem is not iterable and events.sendCommand needs the item name.
     if rule_name == "Main Switch turned off":
         script = script.replace(
