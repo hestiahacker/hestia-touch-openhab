@@ -1075,7 +1075,7 @@ def build_zip() -> None:
         zip_path.unlink()
 
     backup_properties = (
-        "version=5.2.4\n"
+        "version=5.2.5\n"
         "timestamp=26_11_17-00_00_00\n"
         "user=openhab\n"
         "group=openhab\n"
