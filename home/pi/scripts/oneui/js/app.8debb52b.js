@@ -1713,16 +1713,31 @@ function mqttClientPlugin(store) {
       }
     },
     'hestia/local/maxtempsetpoint': function hestiaLocalMaxtempsetpoint(message) {
-      store.state.modes.cool.setValue = parseFloat(message);
+      var value = parseFloat(message);
+      if (pendingTarget.cool !== null && Math.abs(value - pendingTarget.cool) > 0.01) {
+        return;
+      }
+      pendingTarget.cool = null;
+      store.state.modes.cool.setValue = value;
     },
     'hestia/local/mintempsetpoint': function hestiaLocalMintempsetpoint(message) {
-      store.state.modes.heat.setValue = parseFloat(message);
+      var value = parseFloat(message);
+      if (pendingTarget.heat !== null && Math.abs(value - pendingTarget.heat) > 0.01) {
+        return;
+      }
+      pendingTarget.heat = null;
+      store.state.modes.heat.setValue = value;
     },
     'hestia/local/humidity': function hestiaLocalHumidity(message) {
       store.state.currentHumidity = parseInt(message);
     },
     'hestia/local/humisetpoint': function hestiaLocalHumisetpoint(message) {
-      store.state.modes.humidity.setValue = parseInt(message);
+      var value = parseInt(message);
+      if (pendingTarget.humidity !== null && Math.abs(value - pendingTarget.humidity) > 0.01) {
+        return;
+      }
+      pendingTarget.humidity = null;
+      store.state.modes.humidity.setValue = value;
     },
     'hestia/local/pressure': function hestiaLocalPressure(message) {
       store.state.currentPressure = message;
@@ -1880,6 +1895,7 @@ function targetTemperature(state) {
 // that the new humidity setpoint is 54 and none of the in-between settings.
 
 
+var pendingTarget = { cool: null, heat: null, humidity: null };
 var publishTargetValue = just_debounce_default()(function (state, mode, value) {
   var topics = {
     cool: 'hestia/local/cmnd/setmaxtempsetpoint',
@@ -1895,6 +1911,7 @@ function decrementTargetValue(state) {
 
   if (modeState.setValue !== undefined) {
     modeState.setValue -= modeState.stepSize;
+    pendingTarget[state.selectedMode] = modeState.setValue;
     publishTargetValue(state, state.selectedMode, modeState.setValue);
   }
 }
@@ -1904,6 +1921,7 @@ function incrementTargetValue(state) {
 
   if (modeState.setValue !== undefined) {
     modeState.setValue += modeState.stepSize;
+    pendingTarget[state.selectedMode] = modeState.setValue;
     publishTargetValue(state, state.selectedMode, modeState.setValue);
   }
 } // Highlight a mode on the screen which will in turn change the UI color
