@@ -14,7 +14,7 @@
 importScripts("https://storage.googleapis.com/workbox-cdn/releases/4.3.1/workbox-sw.js");
 
 importScripts(
-  "precache-manifest.b5da1b2b794e9b2aa3a43f02e9b7b209.js"
+  "precache-manifest.6766dbba53f1ef3cd1491196751eef5b.js"
 );
 
 workbox.core.setCacheNameDetails({prefix: "hestia-ui"});
